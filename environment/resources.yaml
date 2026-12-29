@@ -1,0 +1,61 @@
+# Clean-room runtime resource manifest for Stat-SAMPL SQLite Workbench
+skill:
+  name: stat-sampl-sqlite-interpreter
+  version: 1.0.0
+  entrypoint: SKILL.md
+  license: MIT
+
+runtime_environment:
+  python_min: "3.10"
+  offline_only: true
+  deterministic_seed: 42
+  stdlib_core:
+    - sqlite3
+    - csv
+    - json
+    - math
+    - zipfile
+    - xml.etree.ElementTree
+  optional_accelerators_guarded:
+    - numpy
+    - scipy
+    - matplotlib
+    - openpyxl
+    - pyyaml
+
+io_contract:
+  input_root: /input
+  scratch_work: /app/work
+  deliverables_root: /app/output
+  cli_entrypoint: scripts/run_skill.py
+  result_json_max_bytes: 20500
+  stdout_max_bytes: 2048
+
+bundled_assets:
+  documentation:
+    - SKILL.md
+    - SUBMISSION.md
+    - LICENSE
+    - references/sampl_5tuple_checklist.md
+    - references/assumption_routing_and_sensitivity.md
+  modules:
+    - scripts/run_skill.py
+    - scripts/stat_sampl_workbench/__init__.py
+    - scripts/stat_sampl_workbench/tabular_sqlite_sniffer.py
+    - scripts/stat_sampl_workbench/sampl_inference_core.py
+    - scripts/stat_sampl_workbench/prose_table_auditor.py
+    - scripts/stat_sampl_workbench/selftest_suite.py
+  example_fixture:
+    - examples/alloy_fatigue_stats_demo/case.json
+    - examples/alloy_fatigue_stats_demo/task.md
+    - examples/alloy_fatigue_stats_demo/alloy_fatigue_cycles.csv
+    - examples/alloy_fatigue_stats_demo/field_dictionary.json
+
+expected_runtime_outputs:
+  - /app/output/result.json
+  - /app/output/analysis_report.md
+  - /app/output/cleaning_ledger.csv
+  - /app/output/statistical_results_table.csv
+  - /app/output/repro_manifest.json
+  - /app/output/diagnostic_figure.png
+  - /app/output/diagnostic_figure.svg

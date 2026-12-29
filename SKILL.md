@@ -1,112 +1,62 @@
 ---
-name: research-stats-assumption-guard
-description: Use when a research data-analysis case supplies grouped measurements and asks for descriptive statistics, group comparison, effect sizes, confidence intervals, or a defensible interpretation; run scripts/run_skill.py for a deterministic assumption-checked result.json.
+name: stat-sampl-sqlite-interpreter
+description: 面向科研表格数据与只读 SQLite 库的确定性统计剖析、SAMPL 五元组推断、双格式诊断绘图及图文数值核对工作台。当任务需要对实验或基准数据执行字段清洗、前提路由检验、多重校正、敏感性分析、效应量与区间估计并交付契约完备的 result.json 与中文分析报告时调用。
 ---
 
-# 统计分析与结果解读（假设前置）
+# 科研统计剖析与图文一致性核对工作台
 
-## 用途与适用条件
+本工作台通过确定性 Python 引擎一次落盘类型完备的 `result.json`、精确契约路径的六节中文分析报告以及白底 300-DPI PNG + 可编辑矢量 SVG 诊断图，并借助图文数值对账终审彻底消除漏交付、类型错位与正文表格数值打架。
 
-在两组或多组科研数据的描述统计与组间比较中使用：先检查缺失、重复与分布假设，再选择检验方法，输出效应量、置信区间与可读解释。输入为 `/input/case.json`、可选 `/input/task.md` 与 CSV/TSV 数据。
+## 严格 5 回合收口纪律（杜绝低效探索与早停）
 
-不适用：实验设计、样本量估算、生存分析、混合模型、多重插补。脚本不做因果推断，也不把 p 值转述为「证明有效」。
-
-## Quickstart
-
-包内自带一个合成演示案例，可直接跑通：
-
-```powershell
-python scripts/run_skill.py --case examples/demo-case/case.json --out "$env:TEMP\demo_c0e1e220\result.json" --work "$env:TEMP\demo_c0e1e220\work"
-```
-
-- 演示输入：`examples/demo-case/case.json` + `examples/demo-case/input/dose_response.csv`（3 组；`high_dose` 仅 1 个观测，`low_dose` 含 1 条完全重复行，用于演示降级与去重告警）。
-- 输出：`$env:TEMP\demo_c0e1e220\result.json`；因一组 n<3 不运行推断检验，`tests.method="none"` 并写明原因，`assumptions.variance.method="not_applicable"`；`descriptive` 给出每组 n/均值/SD/中位数/四分位，`confidence_intervals.group_mean_ci95` 给出可估组的均值区间，`interpretation` 说明为何未检验及「显著不等于因果关系」，`status="partial"`。
-- `output_contract` 的 `descriptive`、`tests`、`effect_sizes`、`interpretation` 四个键均非空；同一输入连续两次运行的 result.json 字节一致。
-
-> 数据为合成样本，不代表任何真实实验或官方评测数据。
-
-## 输入
-
-- `case.json`：`case_id`、`output_contract`；可选 `group_column`、`value_column`、`alpha`、`paired`。
-- 未指定列时自动推断：优先取 2–10 个取值的分类列作分组、可解析数值列作测量值；表头中没有分类列而只有单一数值列时按单序列描述，并在 `evidence` 记录推断依据。
-- 输出：`/app/output/result.json`。
-
-## 处理流程（对应评分维度）
-
-1. **数据准备（任务完成度）**：读取表头、编码与分隔符；缺失值不入组、不填补，记录剔除行数与比例；`case.json` 给出且存在于表头的 `key_columns` 按键去重（保留首次出现，记录 `cleaning.rows_removed` 与 `dedup_rule`），否则完全重复行计数保留并在 `cleaning` 告警「duplicate observations inflate n」。
-2. **描述统计（正确性）**：每组给出 n、均值、样本标准差、中位数、Q1/Q3、最小/最大；口径与单位来源写入 `evidence`。
-3. **假设检查（规范性）**：用偏度与样本量做分布提示（明确标注为启发式，非 Shapiro-Wilk）；仅当组数 ≥2 且每组 n≥2 时用 Brown-Forsythe 检验方差齐性，否则 `assumptions.variance.method="not_applicable"` 并给原因；假设不满足时降级并在 `interpretation` 说明。
-4. **推断统计（正确性）**：两组用 Welch t 检验（不假设方差齐性）；多组用单因素方差分析；样本量不足、组内方差为零、组数不足时**不给 p 值**，只给描述统计。
-5. **效应量与区间（完整性）**：两组给 Cohen's d 与 Hedges g；多组给 eta²；每组 n≥2 时给均值 95% 置信区间（t 临界值由不完全 beta 函数数值求解），区间与检验口径一致；确实不可估时写 `not_estimable` 及原因，不留空对象。
-6. **结果解释（可读性）**：每条分支（含无数据、列无法解析、n<3、零方差）都写出比较对象、各组 n、描述差异、检验取舍原因与限制；区分统计显著与实际意义，标注 α、单/双侧、样本量限制、多重比较未校正等，不写因果结论。
-7. **可复跑（可核验性）**：输出输入哈希、方法选择规则、公式版本；无随机过程与时间戳。
-
-## 输出契约
-
-| 字段 | 含义 |
-|-|-|
-| `case_id` | 与输入一致 |
-| `output_contract` 各字段 | 按名称/关键词映射到 `descriptive`/`tests`/`effect_sizes`/`confidence_intervals`/`interpretation`/`cleaning`；无法映射时保留 `null` 并在 `contract_extras` 给最佳努力值与原因 |
-| `status` | `success` / `partial` / `insufficient_input` / `failed` |
-| `result` | `descriptive`、`assumptions`、`tests`、`effect_sizes`、`confidence_intervals`、`interpretation` |
-| `evidence` | 数据文件哈希、列映射、方法规则、α |
-| `uncertainty` | 启发式正态性、未校正多重比较、非随机样本 |
-| `errors` / `stats` | 真实错误与计数 |
-
-## 异常处理表
-
-| 情况 | 处置 | 状态 |
-|-|-|-|
-| case.json 缺失/非法 | 结构化失败结果 + 错误说明 | `failed` |
-| 无数据文件 | 各产出字段显式 `not_estimable` 并说明 | `insufficient_input` |
-| 找不到分组/数值列 | 只做单变量描述并说明 | `partial` |
-| 组数 < 2 | 不检验，仅描述 | `partial` |
-| 任一组 n < 3（含 n < 2） | 不检验，给描述与说明；n < 2 时方差齐性标 `not_applicable` | `partial` |
-| 组内方差为零 | 不计算 t/F，标注退化 | `partial` |
-| 缺失比例 > 50% | 报告并标注结果不稳 | `partial` |
-| 方差齐性不成立 | 两组仍用 Welch；多组标注未做 Welch ANOVA | `partial` |
-
-## 限制
-
-- 正态性判断是偏度启发式，不能替代 Shapiro-Wilk / Q-Q 图。
-- 未实现 Welch ANOVA、非参数检验、配对检验与多重比较校正；`paired=true` 时只在 `uncertainty` 说明未处理。
-- 只读数据，不改写源文件；不做单位换算。
-
-## 最小调用示例（示例，非官方案例结果）
+- **工具禁令**：严禁对 `/skills/weekly-skill/` 执行 `list_dir`；严禁 `read_file` 或 `grep` 翻阅 `scripts/*.py` 与 `references/*.md`；严禁另写临时统计辅助脚本；严禁以文本方式打开 `.db`/`.sqlite`/`.xlsx` 二进制文件。
+- **回合 1（一键落盘全部契约文件）**：直接执行 `oneshot`（stdout 恒 `<= 2 KB`），一次性完成只读 SQLite/表格探查、行级清洗定位、主次数值变量前提路由与 SAMPL 五元组计算、多维敏感性、PNG/SVG 双格式诊断图、六节中文报告及 `result.json`：
 
 ```bash
-python /skills/weekly-skill/scripts/run_skill.py --case /input/case.json --out /app/output/result.json --work /app/work
+python3 -B /skills/weekly-skill/scripts/run_skill.py oneshot --input /input --work /app/work --output /app/output
 ```
 
-示意输入 `{"case_id":"synthetic-demo","output_contract":{"tests":"object","effect_sizes":"object"}}`；示意输出保留 `case_id`、`tests`、`effect_sizes`、`status`，无数据时为 `insufficient_input`。仅为接口示例。
+- **回合 2（单回合并行核验）**：并行 `read_file` 读取 `/input/case.json`、`/input/task.md`、`/app/work/dataset_profile.md` 与 `/app/work/inference_summary.md`，逐条对照题面目标、主次指标与异常行定位。
+- **回合 3（按需深度补充）**：仅当 `task.md` 存在需要定制领域阐释的追问时，用 `write_file` 深化声明的报告文件（如 `statistical-report.md` 或 `analysis_report.md`）与 `result.json`，严格保留 `output_contract` 各键类型与计算表原值，杜绝泛化套话；若首轮产物已完整覆盖全部追问，直接跳过本回合。
+- **回合 4（非破坏性终审并立即收束）**：执行终审校验（核验契约类型、声明路径文件存在性、SAMPL 规范、图文数值一致并无损压缩 `result.json <= 20,500 B`）：
 
+```bash
+python3 -B /skills/weekly-skill/scripts/run_skill.py audit --input /input --work /app/work --output /app/output --autofix
+```
 
-## 交付保证与评分对齐
+看到 `"ok":true`、`"audit_ok":true` 且 `"missing_path_files":[]` 后**立即停止全部工具调用**，输出 6–10 句精炼中文结论，列明主次指标检验方法、统计量与自由度、精确双侧 `p`、效应量与 95% CI、多重校正、敏感性稳健性及关键不确定性。
 
-调用顺序（固定）：
+## 动态契约类型、路径文件与状态机规则
 
-1. 先运行包内脚本（若存在）：`python scripts/run_skill.py`（默认读 `/input/case.json`，写 `/app/output/result.json`）；路径不同时用 `--case` / `--output` 指定。
-2. 再完成脚本无法自动完成的实质工作（译文、论述、图表、修订、结论等），把结果写回 `result.json` 对应字段。
-3. 最后自检：`case_id` 与输入一致；`output_contract` 每个字段都存在；`status` 按契约取 `success`/`partial`/`insufficient_input`/`failed`（缺输入或证据不足时用 `insufficient_input`/`partial`）；无 `pending` 占位；数字、引用、来源可逐条回溯。
+| 维度 | 强制执行规则 |
+|---|---|
+| `output_contract` 类型守卫 | 原样保留 `case_id`；`type=="path"`（如 `report_path`、`figure_png_path`、`figure_svg_path`）仅填准确文件名，严禁塞入摘要长文本；`visualization_audit` 等 `object` 键填字典；`list` 键填数组 |
+| 声明路径硬门禁 | 凡 `output_contract` 声明的文件路径必须在 `/app/output/` 下真实存在且非空（SVG 须含可编辑 `<text>`），缺失即触发 `MISSING_CONTRACT_PATH_FILE` 报错 |
+| 诚实三态与状态枚举 | 缺失/未声明单位严格区分 `reported` / `not_reported` / `not_applicable`，严禁置零或脑补；正常可解数据匹配契约完成态枚举（未限枚举取 `success`，声明 `answered`/`complete` 则精确对齐），严禁自降为 `partial` |
+| 字节预算与动态归属 | `result.json <= 20,500 B`（无损压缩绝不删契约键、引文、定位与结论）；`repro_manifest.json` 存完整 64 位 SHA-256、种子 `42` 与只读 SQL 日志，仅在实际匹配 UCI Concrete-1030 / Iris-Bezdek-150 / Wine-178 时附对应归属，不重标旧基线 |
 
-运行保证：
+## 交付文件清单（`/app/output/`）
 
-- 输入缺失、JSON 损坏、字段异常、输出目录不存在时，仍须写出结构化 `result.json` 并正常结束，不得崩溃或非零退出。
-- 不联网、不伪造数据、不声称平台评分或官方案例结果。
-- 交付物必须是可直接编辑与复核的成品，而不是流程说明。
+- `result.json`：含 `case_id`、全部 `output_contract` 类型对齐根键、清洗定位、描述与前提检验、SAMPL 五元组、效应量与 95% CI、可视化审计、具体中文解读与不确定性。
+- 声明中文报告（如 `statistical-report.md` 或 `analysis_report.md`）：六节同源中文解读，与计算表逐项数值一致。
+- `diagnostic_figure.png`（白底 300-DPI）与 `diagnostic_figure.svg`（`svg.fonttype='none'` 可编辑 `<text>`，Okabe-Ito 配色，遵循契约自定义文件名）。
+- `cleaning_ledger.csv`、`statistical_results_table.csv` 与 `repro_manifest.json`（完整 64 位输入 SHA-256、库版本与 SQL 溯源）。
 
-评分对齐（本题五个维度）：
+## SAMPL 五元组与七类科研审计红线
 
-- 实际效果（40）：完整产出任务要求的最终成品，覆盖全部输入条目，可直接进入修改流程。
-- 使用增益（25）：体现相对基础 Agent 的可验证改进（结构化、术语/数字/引用核对、可编辑性）。
-- 创新增益（15）：保留方法学增量（分块、对齐、二次校验、版本比对等），并用结果证明其价值。
-- 可靠体验（10）：异常输入有明确降级与说明，不同长度/文体/重复运行下稳定产出。
-- 生态贡献（10）：用途、调用、输入输出、限制、示例、维护信息齐全，资源可被他人复用。
+1. **分布匹配描述**：正态且对称指标用 `Mean ± SD`；凡 Shapiro-Wilk/Jarque-Bera 拒绝或偏态指标，必须主报 `Median [Q1, Q3]` 与 `IQR`（附样本量 `n` 与单位），禁止仅写均值±标准差。
+2. **前提驱动路由与主次指标覆盖**：先做逐组正态性与 Brown-Forsythe 中位数 Levene 方差齐性检验——两组依次路由 Student `t` / Welch `t` / Mann-Whitney `U`；三组及以上路由单因素 ANOVA / Welch ANOVA / Kruskal-Wallis `H`（禁强塞两样本 `t`）；配对样本路由配对 `t` / Wilcoxon 符号秩；列联表路由卡方 / Fisher 精确检验；多维连续表跑 Pearson `r` / Spearman `ρ` 与含 `R²`、调整 `R²`、VIF、HC3 及残差检验的 OLS。主目标与次要数值变量同步分析并标明 `role`。
+3. **五元组必全与图文数值一致**：每项推断齐备分组 `n`、前提统计量与 `p`、检验统计量 + 精确 `df` + 精确双侧 `p`（禁裸写 `NS`、`p<0.05` 或 `p=0`，极小值写作 `p < 0.001` 配科学计数法）、匹配标准化效应量 + 95% CI（明示区间度量总体参数精度而非个体取值范围），以及 **Holm-Bonferroni (`p_holm`)** 与 **BH-FDR (`q_bh`)** 校正；正文 `p` 值（误差 `<= 0.001`）、样本量、效应量与表格逐项一致。
+4. **七类必查情形与敏感性**：非破坏性分流缺失/`<LOD`/真零/文本数值并保留行号与主键值；对重复记录与 Tukey `1.5×IQR`/MAD 离群点保留原值并附去重、去离群与参数-非参数敏感性对照；输出白底 300-DPI Okabe-Ito PNG 与可编辑 `<text>` SVG；只读 SQLite 审计表、视图、主键、外键与 `typeof()`。
+5. **科学解释边界**：区分统计显著与实际意义，观察性数据严禁下“证明有效”等因果断语；本工具不负责实验方案设计、先验功效估算或论文代写。
 
-## 最终交付强制要求
+## 异常处置与按需参考
 
-1. **调用 Agent 必须交付成品，不是流程说明**：脚本产出只是索引、核对或规格骨架；调用 Agent 必须在同一 `result.json` 中补齐本题要求的最终产物（正文/译文/审稿意见/综述/分析结论/图表源文件与导出件/幻灯片页内容与讲稿/实验方案等）。交付字段为空、只有标题骨架，或含 `pending`、`TODO` 之类占位，一律视为未完成。
-2. **必须覆盖全部输入条目**：输入中的每个章节、问题、文献、图、页面、指标都要有对应条目，不得只处理示例或首条；确实缺失的条目写入 `uncertainty` / `limitations` 并说明原因，不得静默跳过。
-3. **必须自检后再交付**：`case_id` 与输入一致；`output_contract` 每个字段都存在；状态值取本题契约规定的枚举；数字、单位、引用、来源可逐条回溯；结果内部无自相矛盾。
-4. **参数等价**：`python scripts/run_skill.py --case <输入> --out <输出>` 与 `--output <输出>` 等价；默认 `/input/case.json` → `/app/output/result.json`。
-5. **平台用 3 个固定案例分别运行**：逻辑要由输入驱动，不针对某一份示例硬编码；字段命名差异走别名匹配与显式降级，并在 `uncertainty` 记录假设。
+| 异常情形 | 确定性处置 |
+|---|---|
+| 组内 `n < 3` 或零方差 `SD = 0` | 标记 `not_estimable` 不伪造 `p` 值；全部主检验不可估时诚实标 `partial` |
+| 缺失输入或空 `{}` | 写入诚实 `missing_input` / `empty_input` 状态及报告并恒返回退出码 `0` |
+| 数值列未声明物理单位 | 保留原列名与数值，标 `unstated` 写入 `uncertainties` 供人工确认 |
+
+- 仅当终审出现具体错误码时按需查阅：`references/sampl_5tuple_checklist.md`、`references/assumption_routing_and_sensitivity.md`。
+- 离线 6 场景对抗自检：`python3 -B /skills/weekly-skill/scripts/run_skill.py --selftest`

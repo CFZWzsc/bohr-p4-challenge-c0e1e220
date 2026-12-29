@@ -1,0 +1,13 @@
+{
+  "dataset_name": "synthetic_ti64_fatigue_demo",
+  "note": "Synthetic demonstration dictionary; acoustic_index intentionally omits physical unit to test honest unstated-unit reporting.",
+  "columns": {
+    "specimen_id": {"type": "string", "role": "primary_key", "description": "Unique test coupon identifier"},
+    "heat_treatment": {"type": "categorical", "levels": ["AsBuilt", "Annealed", "HIP"], "description": "Post-build thermal processing arm"},
+    "ra_um": {"type": "numeric", "unit": "um", "description": "Arithmetic mean surface roughness"},
+    "porosity_pct": {"type": "numeric", "unit": "%", "description": "Micro-CT internal pore volume fraction; 0 denotes no detectable pores above scan threshold"},
+    "uts_mpa": {"type": "numeric", "unit": "MPa", "description": "Ultimate tensile strength at room temperature"},
+    "fatigue_kcycles": {"type": "numeric", "unit": "kcycles", "description": "Cycles to failure at 550 MPa cyclic stress (thousands of cycles)"},
+    "acoustic_index": {"type": "numeric", "description": "Auxiliary acoustic emission indicator (unit intentionally unstated)"}
+  }
+}
