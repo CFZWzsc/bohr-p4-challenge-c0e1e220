@@ -1,21 +1,21 @@
-# Stat-SAMPL SQLite Interpreter 提交说明
+# Stat-SAMPL SQLite Workbench (R0032 Wave-2) 提交说明
 
 ## 好任务
 
-科研一线常见的数据并非理想化洁净表格，而是混杂缺失标记（SQL `NULL`、空串、`NA`）、左删失（`<LOD`）、真实零值、文本型数值存储、主键或整行重复、极端离群点以及多表外键关系的实验记录与 SQLite 数据库。常规对话式分析虽然能快速给出数字，却常在统计规范与过程可核验性上失守：把偏态指标硬套均值加减标准差、跳过正态与方差齐性检验将多组数据塞进两样本 `t` 检验、正文只写 `NS` 或 `p<0.05` 而缺失精确自由度、效应量与 95% 置信区间、漏做多重比较校正，或者出现报告文字中的 `p` 值与计算结果表相互打架的情况。构建一个兼具确定性计算引擎与图文数值对账能力的科研统计工作台，能够直接解决“算得出数字却经不起同行复核”的真实痛点。
+在科研数据分析实践中，真正导致结果不可复核的往往不是算不出检验统计量，而是原始表格与 SQLite 数据库中的隐性数据质量陷阱与统计方法误用：缺失标记（SQL `NULL`、空串、`NA`）、左删失 `<LOD`、哨兵编码（如 `-999`）与真实数值 `0` 被混为一谈；整行或主键重复虚增样本量；偏态分布被机械地用 `Mean ± SD` 概括；多组数据被错误塞入两样本 `t` 检验；报告里只写 `NS` 或 `p < 0.05` 而缺失精确自由度、无偏效应量、95% 置信区间与多重比较校正；多变量回归缺少共线性（VIF）、异方差稳健标准误（HC3）与高影响点（Cook's D）诊断；以及正文文字与结果表格数字脱节。构建一套兼顾确定性计算、发表级多格式制图、独立复跑代码生成与非破坏性终审的离线工作台，可直接把异构实验数据转化为同行可复算、可核验的科研证据链。
 
 ## 好作品
 
-本作品以干净室五模块架构实现（`scripts/stat_sampl_workbench/` 搭配轻量命令行入口 `scripts/run_skill.py`），形成“库表探测 → SAMPL 五元组计算 → 科学解读 → 图文对账终审”的闭环：
+本作品以清洁室六模块架构实现（`scripts/stat_sampl_workbench/` 搭配薄命令行入口 `scripts/run_skill.py`，零二进制提交文件，零联网依赖），形成“确定性入库与统计简报 → 领域深度中文解读 → 非破坏性终审收口”的标准五回合工作流：
 
-1. **多源与只读 SQLite 剖析（`tabular_sqlite_sniffer.py`）**：离线解析 CSV/TSV/JSON/XLSX（含纯标准库 OOXML 回退）及只读 SQLite `.db`/`.sqlite` 库，自动枚举表、视图、主键、外键完整性、`typeof()` 存储类型异常、缺失/左删失/真零分层计数、整行及主键重复、Tukey `1.5×IQR` 与 MAD 修正 Z 离群点及单位异常，输出 `/app/work/dataset_profile.md` 与 `schema_snapshot.json`。
-2. **SAMPL 五元组与敏感性推断核（`sampl_inference_core.py`）**：优先利用科学计算库并内置纯标准库分布函数（不完全 Beta/Gamma、精确双侧 `t`/`F`/`χ²`、Fisher 精确检验与固定种子自助法）作为全量回退。按 Shapiro-Wilk/Jarque-Bera 与 Brown-Forsythe Levene 前提检验自动路由至匹配检验族（含配对设计、列联表、多组事后 Dunn/Welch/Student 校正及含 VIF/HC3/残差诊断的 OLS 回归），统一输出精确双侧 `p` 值、标准化效应量 + 95% CI、BH-FDR 与 Holm-Bonferroni 校正、原始 vs 去重/去离群/参数-非参数敏感性对照、`statistical_results_table.csv`、复现清单与 300-DPI Okabe-Ito 诊断图。
-3. **图文数值对账与无损压缩终审（`prose_table_auditor.py`）**：对模型撰写的分析报告与 `result.json` 联合运行契约键核查、SAMPL 规范检测（拦截偏态仅报 `Mean±SD`、裸 `NS`/`p<0.05`、缺 `df`/效应量/CI/多重校正）以及正文对表格的数值一致性比对（`p` 值误差容限 `<= 0.001`），并在不删除任何契约键、引文、定位与结论的前提下将 `result.json` 无损收口至 `<= 20,500 B`。
-4. **适用条件与边界**：适用于独立双组/多组比较、配对前后测、列联表关联及连续多因素相关回归；明确不承担实验方案设计、先验功效估算与论文代写，严禁编造数据或对观察性结果作因果证明外推。
+1. **多源与只读 SQLite 六类质量剖析器（`tabular_sqlite_sniffer.py`）**：只读解析 CSV/TSV（自动探测分隔符与 `UTF-8`/`GB18030`/`Latin-1` 编码）、JSON/JSONL、XLSX（含纯标准库 OOXML 回退）、`case.json` 内联表/字典及 SQLite 数据库（`mode=ro` + `PRAGMA query_only=ON`）。完整记录 `PRAGMA table_info`、`foreign_key_list`、`foreign_key_check`、`typeof()` 文本数值污染审计与无膨胀 `LEFT JOIN` 日志，对损坏数据库实施安全隔离不中断同目录其他有效表；非破坏性分层定位缺失、`<LOD`、哨兵码、真值零（区分工艺真零与疑似异常零）、重复记录与 Tukey `1.5×IQR`/MAD 离群点，并产出 `/app/work/context_pack.txt` 与输入 SHA-256 不可变性快照。
+2. **SAMPL 五元组与多元 OLS 诊断引擎（`sampl_inference_core.py`）**：内置纯标准库精确分布与矩阵求逆作为无第三方依赖回退，并在可用时启用向量化加速。按 Shapiro-Wilk/Jarque-Bera 与 Brown-Forsythe Levene 前提自动路由 Student/Welch `t`、Mann-Whitney `U`（含 **rank-biserial `r`、Cliff's `δ` 与 Hodges-Lehmann 位移**）、配对 `t`/Wilcoxon、单因素 ANOVA（**无偏 `ω²`** 与 `η_p²`）、Welch ANOVA（**`est_omega_sq_welch`** + Alexander-Govern 校验 + Games-Howell/Welch 两两比较）、Kruskal-Wallis `H`（**`ε²`** + Dunn 并列校正两两检验）及卡方/Fisher（Cramér's `V` + `2×2` Odds Ratio），全家族施加 **Holm-Bonferroni (`p_holm`) 与 BH-FDR (`q_bh`)** 校正；对多维连续表执行**目标响应优先相关矩阵**及含 `R²`、`adj_R²`、`RMSE`、`MAE`、**HC3 稳健标准误、VIF、Breusch-Pagan、残差正态性、Cook's D（`4/n` 阈值与行定位）**与双重去异常敏感性重拟合的 OLS 诊断，统一输出高信噪比 `/app/work/analysis_brief.md`。
+3. **发表级多格式制图与独立复现脚本生成器（`diagnostic_plotter.py`）**：自动探测系统 CJK 字体并无乱码回退，输出白底 300-DPI **RGB** `diagnostic_figure.png`、可编辑 `<text>` 矢量 `diagnostic_figure.svg`（`svg.fonttype='none'`）与伴随 `diagnostic_figure.pdf`（`pdf.fonttype=42`），采用 Okabe-Ito 色盲友好配色与箱线散点/回归趋势双面板，并生成零宿主机路径的参数化独立复跑脚本 `reproduce_analysis.py`。
+4. **非破坏性终审与分表保底无损压缩器（`prose_table_auditor.py`）**：永不覆写模型撰写的深度中文报告；自动提升误嵌套的 `output_contract` 键、对齐动态键别名与完成态枚举、校验 `/input` SHA-256 不可变性与声明路径文件存在性、执行带否定语境窗口保护的 SAMPL/数值对账/科研诚信审查，并通过多表轮询无损压缩确保 `result.json <= 20,500 B` 且完整保留每张表的核心记录、逐字引文与来源定位。
 
 ## 好效果
 
-相比缺乏确定性计算与终审护栏的通用对话流程，本工作台在离线全流程检验中实现了可复核的质量提升：
+本提交包已通过离线七场景对抗自检（`scripts/run_skill.py --selftest`）、单包规范校验、三态冒烟测试及多表高规模脏 SQLite 压力检验（全部基于临时目录合成或隔离示范数据，不预制任何正式测试答案，也不虚构平台分数）：
 
-- **内置 6 场景对抗自检全部通过（`run_skill.py --selftest`）**：覆盖含外键与文本数值陷阱的真实 SQLite 偏态库自动路由至 `Median [IQR]` + Mann-Whitney `U` + BH-FDR、对称三组 ANOVA 与事后校正及 Kruskal-Wallis 敏感性对照、连续多自变量 OLS（`R²`/VIF/HC3）、刻意注入偏态 `Mean±SD` + 裸 `NS` + 正文表格 `p` 值冲突的对抗捕获测试、缺失与空输入零报错优雅降级，以及 `38 KB -> 5.3 KB` 保留全部契约键与逐字引文的无损压缩测试。
-- **三态冒烟与独立性验证完备**：在正常、缺失输入、空 `{}` 三种边界状态下均稳定返回退出码 `0` 并产出合规 `result.json`；所有可选第三方依赖均经异常捕获护栏隔离，确保在精简容器环境中零依赖崩溃、固定种子可复跑同一组统计结果。
+- **7/7 清洁室对抗场景全通过**：验证（1）含外键与六类质量陷阱的只读 SQLite 偏态库自动路由至 Mann-Whitney `U` + Cliff's `δ` + RGB PNG/SVG/PDF + `reproduce_analysis.py`；（2）三组齐方差 ANOVA（`ω²`）、异方差 Welch ANOVA（`est_omega_sq_welch`）与单臂零方差 Kruskal-Wallis 稳健路由；（3）9 维连续表目标优先相关与 OLS `HC3`/`VIF`/`BP`/`Cook's D` 双重敏感性重拟合；（4）否定语境免责声明零误报放行与七类违规陷阱（偏态仅报均值、裸 `NS`、正文 `p` 值冲突、因果越界、未授权批准、输入外 DOI、`zotero://`）精准拦截；（5）缺失目录、空 `{}` 与损坏 SQLite 混排有效 CSV 全部以退出码 `0` 优雅降级；（6）42 KB 三表膨胀负载无损收口至 `<= 20,500 B` 且 100% 保留三张表、契约根键与逐字引文；（7）内联 `case.json` 表与嵌套契约键自动根层平铺且逐字节保留定制中文报告。
+- **结构性能力增益**：在相同工具与预算约束下，本工作台将原本容易分散在多轮试探中的库表探查、清洗定位、前提路由、效应量置信区间与多格式制图收口为单轮确定性计算，让模型把全部推理预算集中于直面科研问题的深度中文解读与不确定性剖析。

@@ -1,7 +1,7 @@
-# Clean-room runtime resource manifest for Stat-SAMPL SQLite Workbench
+# Clean-room runtime resource manifest for Stat-SAMPL SQLite Workbench (R0032 Wave-2)
 skill:
   name: stat-sampl-sqlite-interpreter
-  version: 1.0.0
+  version: 2.0.0-r0032
   entrypoint: SKILL.md
   license: MIT
 
@@ -9,6 +9,7 @@ runtime_environment:
   python_min: "3.10"
   offline_only: true
   deterministic_seed: 42
+  degraded_exit_code: 0
   stdlib_core:
     - sqlite3
     - csv
@@ -20,6 +21,7 @@ runtime_environment:
     - numpy
     - scipy
     - matplotlib
+    - Pillow
     - openpyxl
     - pyyaml
 
@@ -43,6 +45,7 @@ bundled_assets:
     - scripts/stat_sampl_workbench/__init__.py
     - scripts/stat_sampl_workbench/tabular_sqlite_sniffer.py
     - scripts/stat_sampl_workbench/sampl_inference_core.py
+    - scripts/stat_sampl_workbench/diagnostic_plotter.py
     - scripts/stat_sampl_workbench/prose_table_auditor.py
     - scripts/stat_sampl_workbench/selftest_suite.py
   example_fixture:
@@ -53,9 +56,11 @@ bundled_assets:
 
 expected_runtime_outputs:
   - /app/output/result.json
-  - /app/output/analysis_report.md
+  - /app/output/statistical-report.md
   - /app/output/cleaning_ledger.csv
   - /app/output/statistical_results_table.csv
   - /app/output/repro_manifest.json
+  - /app/output/reproduce_analysis.py
   - /app/output/diagnostic_figure.png
   - /app/output/diagnostic_figure.svg
+  - /app/output/diagnostic_figure.pdf
