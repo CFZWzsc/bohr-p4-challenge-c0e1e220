@@ -1,0 +1,10 @@
+{
+  "fields": {
+    "cell_id": {"unit": "id", "description": "Unique synthetic cell identifier"},
+    "electrolyte": {"unit": "category", "description": "Electrolyte arm (StdEC, AddVC, Fluoro)"},
+    "cycle_life": {"unit": "cycles", "description": "Cycles until 80% capacity threshold"},
+    "retention_pct": {"unit": "%", "description": "Capacity retention percentage at cycle 300"},
+    "c_rate": {"unit": "C", "description": "Charge/discharge C-rate"},
+    "temp_c": {"unit": "C", "description": "Chamber temperature in Celsius"}
+  }
+}

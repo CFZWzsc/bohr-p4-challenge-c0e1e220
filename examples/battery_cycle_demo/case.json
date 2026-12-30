@@ -1,0 +1,23 @@
+{
+  "case_id": "demo-battery-cycle-sampl",
+  "title": "Synthetic Li-ion Electrolyte Cycle Life Audit",
+  "task_instruction": "Execute data hygiene checks, assumption-routed SAMPL comparisons across electrolyte arms, effect sizes with 95% confidence intervals, multiplicity adjustments, OLS diagnostics, and write structured outputs plus a concise Chinese summary report.",
+  "group_column": "electrolyte",
+  "target_columns": ["cycle_life", "retention_pct"],
+  "y_column": "cycle_life",
+  "predictors": ["c_rate", "temp_c"],
+  "key_columns": ["cell_id"],
+  "output_contract": {
+    "case_id": "string",
+    "status": {"enum": ["answered", "partial", "insufficient_input"]},
+    "cleaning_audit": "object",
+    "descriptive_stats": "array",
+    "assumption_checks": "array",
+    "inferential_tests": "array",
+    "effect_sizes": "array",
+    "confidence_intervals": "object",
+    "interpretation": "object",
+    "evidence": "array",
+    "uncertainties": "array"
+  }
+}

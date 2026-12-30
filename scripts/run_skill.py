@@ -1,203 +1,149 @@
 #!/usr/bin/env python3
-# -*- coding: utf-8 -*-
-"""Thin CLI entrypoint for Stat-SAMPL SQLite Workbench (R0032 Wave-2).
-
-Supports:
-  - Flag mode (smoke_three_state & standalone):
-      run_skill.py --selftest
-      run_skill.py --input <dir> --output <dir> [--work <dir>] [--audit|--verify] [--autofix]
-      run_skill.py --case <case.json> --output <result.json> [--work <dir>]
-  - Subcommand mode (DeepSeek Harness 5-turn workflow):
-      run_skill.py profile --input /input --work /app/work
-      run_skill.py analyze --input /input --work /app/work --output /app/output
-      run_skill.py audit --input /input --work /app/work --output /app/output [--autofix]
-      run_skill.py verify --input /input --work /app/work --output /app/output [--autofix]
-      run_skill.py oneshot --input /input --work /app/work --output /app/output
-"""
+"""Thin CLI entrypoint for sampl-audit-kit."""
 from __future__ import annotations
 
 import argparse
 import json
+import sqlite3
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
 sys.dont_write_bytecode = True
-SCRIPT_ROOT = Path(__file__).resolve().parent
-if str(SCRIPT_ROOT) not in sys.path:
-    sys.path.insert(0, str(SCRIPT_ROOT))
+HERE = Path(__file__).resolve().parent
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
 
-from stat_sampl_workbench import DEFAULT_SEED, STDOUT_BYTE_LIMIT  # noqa: E402
-from stat_sampl_workbench.prose_table_auditor import ProseTableAuditor  # noqa: E402
-from stat_sampl_workbench.sampl_inference_core import SamplInferenceEngine, build_initial_result_payload  # noqa: E402
-from stat_sampl_workbench.selftest_suite import WorkbenchSelfTest  # noqa: E402
-from stat_sampl_workbench.tabular_sqlite_sniffer import TabularSqliteSniffer, emit_profile_artifacts  # noqa: E402
-
-SUBCOMMANDS = frozenset({"profile", "analyze", "audit", "verify", "oneshot"})
+from sampl_kit import MAX_RESULT_BYTES, MAX_STDOUT_BYTES, RNG_SEED  # noqa: E402
+from sampl_kit.compute import run_analysis  # noqa: E402
+from sampl_kit.deliver import finalize_overlay, write_all_deliverables  # noqa: E402
+from sampl_kit.ingest import ingest_input  # noqa: E402
 
 
-def emit_compact_stdout(payload: dict[str, Any]) -> None:
+def _emit(payload: dict[str, Any]) -> None:
     raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
-    if len(raw.encode("utf-8")) > STDOUT_BYTE_LIMIT - 4:
-        slim = {
-            k: v
-            for k, v in payload.items()
-            if k
-            in (
-                "stage",
-                "ok",
-                "audit_ok",
-                "status",
-                "case_id",
-                "result_json_bytes",
-                "missing_path_files",
-                "tables",
-                "tests",
-                "regressions",
-                "error_count",
-                "passed",
-                "total",
-            )
-        }
+    if len(raw.encode("utf-8")) > MAX_STDOUT_BYTES - 4:
+        slim = {k: payload[k] for k in ("stage", "ok", "audit_ok", "case_id", "status", "result_json_bytes", "error") if k in payload}
         raw = json.dumps(slim, ensure_ascii=False, separators=(",", ":"))
     print(raw)
 
 
-def _resolve_paths(
-    input_arg: str | None, case_arg: str | None, work_arg: str | None, out_arg: str | None
-) -> tuple[Path, Path, Path, Path]:
-    if case_arg:
-        in_path = Path(case_arg)
-    elif input_arg:
-        in_path = Path(input_arg)
-    else:
-        in_path = Path("/input")
-
+def _resolve_dirs(input_arg: str | None, case_arg: str | None, work_arg: str | None, out_arg: str | None) -> tuple[Path, Path, Path, Path]:
+    in_path = Path(case_arg) if case_arg else (Path(input_arg) if input_arg else Path("/input"))
     if out_arg:
         raw_out = Path(out_arg)
         if raw_out.suffix.lower() == ".json":
-            out_dir = raw_out.parent
-            res_path = raw_out
+            out_dir, res_path = raw_out.parent, raw_out
         else:
-            out_dir = raw_out
-            res_path = raw_out / "result.json"
+            out_dir, res_path = raw_out, raw_out / "result.json"
     else:
-        out_dir = Path("/app/output")
-        res_path = out_dir / "result.json"
-
+        out_dir, res_path = Path("/app/output"), Path("/app/output/result.json")
     work_dir = Path(work_arg) if work_arg else (out_dir.parent / "work" if out_arg else Path("/app/work"))
     return in_path, work_dir, out_dir, res_path
 
 
-def _run_profile(in_path: Path, work_dir: Path) -> dict[str, Any]:
-    sniff = TabularSqliteSniffer(in_path).run()
-    ctx_p, snap_p, imm_p = emit_profile_artifacts(sniff, work_dir)
-    return {
-        "stage": "profile",
-        "ok": True,
-        "input_state": sniff.input_state,
-        "case_id": sniff.case_id,
-        "tables": len(sniff.tables),
-        "sqlite_dbs": len(sniff.sqlite_reports),
-        "contract_keys": len(sniff.contract_keys),
-        "context_pack": ctx_p.name,
-        "snapshot_json": snap_p.name,
-        "immutability_json": imm_p.name,
-    }
+def _run_selftest() -> dict[str, Any]:
+    checks: dict[str, bool] = {}
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        # 1. Dirty CSV + 3 groups + duplicate + LOD + text-numeric
+        d1 = root / "c1"
+        d1.mkdir()
+        (d1 / "case.json").write_text(json.dumps({"case_id": "st-csv-3arm", "group_column": "arm", "y_column": "score", "predictors": ["x1"], "output_contract": {"case_id": "string", "status": {"enum": ["answered", "partial", "insufficient_input"]}}}), encoding="utf-8")
+        rows = ["id,arm,score,x1"]
+        for i in range(1, 13):
+            rows.append(f"A{i},ctrl,{10 + i * 0.4:.2f},{i}")
+            rows.append(f"B{i},low,{14 + i * 0.5:.2f},{i + 1}")
+            rows.append(f"C{i},high,{20 + i * 0.6:.2f},{i + 2}")
+        rows.append("C12,high,27.20,14")  # exact dup
+        rows.append("A99,ctrl,<LOD,3")
+        rows.append("B99,low,19.5,5")
+        rows.append("C99,high,99.0,15")  # outlier
+        (d1 / "data.csv").write_text("\n".join(rows) + "\n", encoding="utf-8")
+        b1 = ingest_input(d1)
+        a1 = run_analysis(b1, root / "o1" / "diagnostic_figure.png", root / "o1" / "diagnostic_figure.svg")
+        r1 = write_all_deliverables(b1, a1, root / "w1", root / "o1", root / "o1" / "result.json")
+        checks["csv_3arm_ok"] = r1["ok"] and r1["status"] == "answered" and 1 <= r1["result_json_bytes"] <= MAX_RESULT_BYTES and r1["tests"] >= 1
 
+        # 2. Overlay merge via finalize
+        (root / "w1" / "agent_overlay.json").write_text(json.dumps({"interpretation": {"analyst_note": "Overlay verified."}}), encoding="utf-8")
+        f1 = finalize_overlay(root / "w1", root / "o1", root / "o1" / "result.json", autofix=True)
+        merged = json.loads((root / "o1" / "result.json").read_text(encoding="utf-8"))
+        checks["overlay_merge_ok"] = f1["ok"] and f1["overlay_applied"] and merged["interpretation"].get("analyst_note") == "Overlay verified."
 
-def _run_analyze(in_path: Path, work_dir: Path, out_dir: Path, res_path: Path, seed: int) -> dict[str, Any]:
-    sniff = TabularSqliteSniffer(in_path).run()
-    emit_profile_artifacts(sniff, work_dir)
-    engine = SamplInferenceEngine(sniff, seed=seed)
-    bundle = engine.execute_all(work_dir, out_dir)
-    init_res = build_initial_result_payload(bundle)
-    out_dir.mkdir(parents=True, exist_ok=True)
-    res_path.write_text(json.dumps(init_res, ensure_ascii=False, separators=(",", ":")) + "\n", encoding="utf-8")
-    # Run initial non-destructive compaction on baseline result.json if oversized so Turn-1 early save is <= 20.5 KB
-    if res_path.stat().st_size > 20500:
-        in_dir = in_path.parent if in_path.is_file() else in_path
-        ProseTableAuditor(in_dir, work_dir, out_dir).audit(autofix=True)
-    return {
-        "stage": "analyze",
-        "ok": True,
-        "input_state": bundle["input_state"],
-        "case_id": bundle["case_id"],
-        "status": bundle["status"],
-        "tables": len(bundle["tables_summary"]),
-        "sqlite_dbs": len(bundle["sqlite_audit"]),
-        "tests": len(bundle["inferential_tests"]),
-        "regressions": len(bundle["regressions"]),
-        "correlations": len(bundle["correlations"]),
-        "plot_created": bool((bundle.get("plot_info") or {}).get("created")),
-        "report_path": bundle["expected_report_path"],
-        "brief_path": "analysis_brief.md",
-        "context_path": "context_pack.txt",
-        "result_json_bytes": res_path.stat().st_size,
-    }
+        # 3. Corrupt SQLite handled gracefully
+        d2 = root / "c2"
+        d2.mkdir()
+        (d2 / "case.json").write_text(json.dumps({"case_id": "st-corrupt-db"}), encoding="utf-8")
+        (d2 / "broken.sqlite").write_bytes(b"NOT_A_REAL_SQLITE_HEADER_1234567890")
+        b2 = ingest_input(d2)
+        a2 = run_analysis(b2, root / "o2" / "diagnostic_figure.png", root / "o2" / "diagnostic_figure.svg")
+        r2 = write_all_deliverables(b2, a2, root / "w2", root / "o2", root / "o2" / "result.json")
+        checks["corrupt_sqlite_graceful"] = r2["ok"] and r2["sqlite_errors"] >= 1
 
+        # 4. Valid SQLite table
+        d3 = root / "c3"
+        d3.mkdir()
+        (d3 / "case.json").write_text(json.dumps({"case_id": "st-good-db"}), encoding="utf-8")
+        conn = sqlite3.connect(str(d3 / "valid.db"))
+        conn.execute("CREATE TABLE obs (id INTEGER PRIMARY KEY, grp TEXT, val TEXT)")
+        for i in range(1, 11):
+            conn.execute("INSERT INTO obs VALUES (?, 'G1', ?)", (i, str(5.0 + i * 0.2)))
+            conn.execute("INSERT INTO obs VALUES (?, 'G2', ?)", (10 + i, str(9.0 + i * 0.3)))
+        conn.commit()
+        conn.close()
+        b3 = ingest_input(d3)
+        a3 = run_analysis(b3, root / "o3" / "diagnostic_figure.png", root / "o3" / "diagnostic_figure.svg")
+        r3 = write_all_deliverables(b3, a3, root / "w3", root / "o3", root / "o3" / "result.json")
+        checks["valid_sqlite_text_num"] = r3["ok"] and r3["tests"] >= 1 and r3["sqlite_errors"] == 0
 
-def _run_audit(in_path: Path, work_dir: Path, out_dir: Path, autofix: bool) -> dict[str, Any]:
-    in_dir = in_path.parent if in_path.is_file() else in_path
-    auditor = ProseTableAuditor(in_dir, work_dir, out_dir)
-    report = auditor.audit(autofix=autofix)
-    out = report.to_compact_dict()
-    out["ok"] = report.audit_ok
-    return out
+        # 5. Empty {} input
+        d4 = root / "c4"
+        d4.mkdir()
+        (d4 / "case.json").write_text("{}", encoding="utf-8")
+        b4 = ingest_input(d4)
+        a4 = run_analysis(b4, root / "o4" / "diagnostic_figure.png", root / "o4" / "diagnostic_figure.svg")
+        r4 = write_all_deliverables(b4, a4, root / "w4", root / "o4", root / "o4" / "result.json")
+        checks["empty_input_graceful"] = r4["ok"] and r4["status"] == "insufficient_input"
 
-
-def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Stat-SAMPL SQLite Workbench CLI")
-    parser.add_argument("command", nargs="?", choices=sorted(SUBCOMMANDS), default=None, help="Optional workflow stage")
-    parser.add_argument("--selftest", action="store_true", help="Run 7-scenario clean-room adversarial self-test")
-    parser.add_argument("--input", dest="input_dir", default=None, help="Input directory containing case.json and datasets")
-    parser.add_argument("--case", dest="case_file", default=None, help="Path to case.json")
-    parser.add_argument("--work", dest="work_dir", default=None, help="Intermediate scratch directory")
-    parser.add_argument("--output", "--out", dest="output_target", default=None, help="Output directory or result.json path")
-    parser.add_argument("--audit", "--verify", "--finalize", dest="audit", action="store_true", help="Run Stage-2 audit")
-    parser.add_argument("--autofix", action="store_true", help="Enable non-destructive contract alignment and lossless compaction")
-    parser.add_argument("--seed", type=int, default=DEFAULT_SEED, help="Deterministic RNG seed (default: 42)")
-    return parser
+    ok = all(checks.values())
+    return {"stage": "selftest", "ok": ok, "checks": checks}
 
 
 def main(argv: list[str] | None = None) -> int:
-    raw_argv = list(sys.argv[1:] if argv is None else argv)
-    args = build_parser().parse_args(raw_argv)
+    parser = argparse.ArgumentParser(description="sampl-audit-kit CLI")
+    parser.add_argument("command", nargs="?", choices=("oneshot", "finalize", "audit"), default=None)
+    parser.add_argument("--selftest", action="store_true")
+    parser.add_argument("--input", dest="input_dir", default=None)
+    parser.add_argument("--case", dest="case_file", default=None)
+    parser.add_argument("--work", dest="work_dir", default=None)
+    parser.add_argument("--output", "--out", dest="output_dir", default=None)
+    parser.add_argument("--finalize", "--audit", dest="do_finalize", action="store_true")
+    parser.add_argument("--autofix", action="store_true")
+    parser.add_argument("--seed", type=int, default=RNG_SEED)
+    args = parser.parse_args(argv)
 
     if args.selftest:
-        res = WorkbenchSelfTest().run_all()
-        emit_compact_stdout(res)
+        res = _run_selftest()
+        _emit(res)
         return 0 if res["ok"] else 1
 
-    in_path, work_dir, out_dir, res_path = _resolve_paths(args.input_dir, args.case_file, args.work_dir, args.output_target)
-    cmd = args.command
-    if cmd is None:
-        cmd = "audit" if args.audit else "oneshot"
+    in_path, work_dir, out_dir, res_path = _resolve_dirs(args.input_dir, args.case_file, args.work_dir, args.output_dir)
+    cmd = args.command or ("finalize" if args.do_finalize else "oneshot")
 
-    try:
-        if cmd == "profile":
-            payload = _run_profile(in_path, work_dir)
-        elif cmd == "analyze":
-            payload = _run_analyze(in_path, work_dir, out_dir, res_path, args.seed)
-        elif cmd in ("audit", "verify"):
-            payload = _run_audit(in_path, work_dir, out_dir, autofix=args.autofix)
-        else:  # oneshot
-            _run_analyze(in_path, work_dir, out_dir, res_path, args.seed)
-            payload = _run_audit(in_path, work_dir, out_dir, autofix=True)
-            payload["stage"] = "oneshot"
-        emit_compact_stdout(payload)
-        return 0
-    except Exception as exc:
-        out_dir.mkdir(parents=True, exist_ok=True)
-        fallback = {
-            "case_id": "error-recovery",
-            "status": "failed",
-            "summary": f"Graceful runtime recovery: {exc}",
-            "uncertainties": [{"item": "runtime_error", "tri_state": "not_reported", "detail": str(exc)}],
-        }
-        res_path.write_text(json.dumps(fallback, ensure_ascii=False, separators=(",", ":")) + "\n", encoding="utf-8")
-        emit_compact_stdout({"stage": cmd, "ok": False, "status": "failed", "error": str(exc)[:180]})
-        return 0
+    if cmd in ("finalize", "audit"):
+        out = finalize_overlay(work_dir, out_dir, res_path, autofix=args.autofix or True)
+        _emit(out)
+        return 0 if out.get("ok") else 1
+
+    bundle = ingest_input(in_path)
+    png_name = "diagnostic_figure.png"
+    svg_name = "diagnostic_figure.svg"
+    analysis = run_analysis(bundle, out_dir / png_name, out_dir / svg_name, seed=args.seed)
+    summary = write_all_deliverables(bundle, analysis, work_dir, out_dir, res_path)
+    _emit(summary)
+    return 0
 
 
 if __name__ == "__main__":
