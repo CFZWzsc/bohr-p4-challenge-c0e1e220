@@ -144,18 +144,75 @@ class IngestBundle:
     attribution: str | None = None
 
 
-def _detect_unit(col: str, field_dict: dict[str, Any]) -> tuple[str, str]:
+_UNIT_SUFFIXES: tuple[tuple[str, str], ...] = (
+    ("_mg_kg", "mg/kg"),
+    ("_ug_kg", "ug/kg"),
+    ("_mg_l", "mg/L"),
+    ("_ug_l", "ug/L"),
+    ("_g_kg", "g/kg"),
+    ("_g_l", "g/L"),
+    ("_kcycles", "kcycles"),
+    ("_cycles", "cycles"),
+    ("cycle_life", "cycles"),
+    ("_percent", "%"),
+    ("_pct", "%"),
+    ("_mpa", "MPa"),
+    ("_kpa", "kPa"),
+    ("_pa", "Pa"),
+    ("_ppm", "ppm"),
+    ("_ppb", "ppb"),
+    ("_mah", "mAh"),
+    ("_wh", "Wh"),
+    ("_mv", "mV"),
+    ("_degc", "degC"),
+    ("_celsius", "degC"),
+    ("_um", "um"),
+    ("_mm", "mm"),
+    ("_cm", "cm"),
+    ("_kg", "kg"),
+    ("_mg", "mg"),
+    ("_ug", "ug"),
+    ("_ms", "ms"),
+    ("_sec", "s"),
+    ("_hr", "h"),
+    ("_days", "days"),
+)
+
+
+def _lookup_dict_unit(col: str, field_dict: dict[str, Any]) -> str | None:
+    if not field_dict:
+        return None
+    low_col = col.lower()
     entry = field_dict.get(col)
-    if isinstance(entry, dict) and entry.get("unit"):
-        return str(entry["unit"]), "reported"
+    if entry is None:
+        for k, v in field_dict.items():
+            if isinstance(k, str) and k.lower() == low_col:
+                entry = v
+                break
+    if isinstance(entry, dict):
+        for uk in ("unit", "units", "uom", "measure_unit"):
+            uv = entry.get(uk)
+            if isinstance(uv, str) and uv.strip() and uv.strip().lower() not in ("none", "null", "unknown", "unstated"):
+                return uv.strip()
+        desc = str(entry.get("description") or "")
+        dm = UNIT_HINT_RE.search(desc)
+        if dm:
+            return dm.group(1).strip()
     if isinstance(entry, str) and entry.strip():
-        return entry.strip(), "reported"
+        return entry.strip()
+    return None
+
+
+def _detect_unit(col: str, field_dict: dict[str, Any]) -> tuple[str, str]:
+    du = _lookup_dict_unit(col, field_dict)
+    if du:
+        return du, "reported"
     m = UNIT_HINT_RE.search(col)
     if m:
         return m.group(1).strip(), "reported"
     low = col.lower()
-    for suf, u in (("_mpa", "MPa"), ("_pct", "%"), ("_um", "um"), ("_mg", "mg"), ("_ug", "ug"), ("_kcycles", "kcycles")):
-        if low.endswith(suf):
+    for suf, u in _UNIT_SUFFIXES:
+        if low.endswith(suf) or (suf == "cycle_life" and suf in low):
             return u, "reported"
     return "unstated", "not_reported"
 
@@ -461,7 +518,26 @@ def ingest_input(target: Path) -> IngestBundle:
             try:
                 raw_d = json.loads(dp.read_text(encoding="utf-8-sig"))
                 if isinstance(raw_d, dict):
-                    field_dict.update(raw_d.get("fields", raw_d))
+                    container = None
+                    for ck in ("fields", "columns", "variables"):
+                        if ck in raw_d and isinstance(raw_d[ck], (dict, list)):
+                            container = raw_d[ck]
+                            break
+                    target_d = container if container is not None else raw_d
+                    if isinstance(target_d, dict):
+                        field_dict.update(target_d)
+                    elif isinstance(target_d, list):
+                        for item in target_d:
+                            if isinstance(item, dict):
+                                cname = item.get("name") or item.get("column") or item.get("field")
+                                if isinstance(cname, str) and cname.strip():
+                                    field_dict[cname.strip()] = item
+                elif isinstance(raw_d, list):
+                    for item in raw_d:
+                        if isinstance(item, dict):
+                            cname = item.get("name") or item.get("column") or item.get("field")
+                            if isinstance(cname, str) and cname.strip():
+                                field_dict[cname.strip()] = item
             except (OSError, json.JSONDecodeError):
                 pass
 

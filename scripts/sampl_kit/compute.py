@@ -34,10 +34,23 @@ PALETTE = ("#0072B2", "#D55E00", "#009E73", "#CC79A7", "#E69F00", "#56B4E9")
 def fmt_p(p: float | None) -> str:
     if p is None or math.isnan(p) or math.isinf(p):
         return "not_estimable"
-    bp = max(1e-300, min(1.0, float(p)))
+    bp = max(0.0, min(1.0, float(p)))
+    if bp <= 1e-15:
+        return "p < 1.00e-15 (floating-point underflow boundary)"
     if bp < 0.001:
         return f"p < 0.001 (exact: {bp:.3e})"
     return f"p = {bp:.4f}"
+
+
+def rpval(v: float | None) -> float | str | None:
+    if v is None or math.isnan(v) or math.isinf(v):
+        return None
+    fv = max(0.0, min(1.0, float(v)))
+    if fv <= 1e-15:
+        return "<1.00e-15"
+    if fv < 1e-4:
+        return f"{fv:.3e}"
+    return round(fv, 6)
 
 
 def rnum(v: float | None, nd: int = 4) -> float | None:
@@ -320,7 +333,8 @@ def two_group_compare(g1: list[float], g2: list[float], equal_var: bool, use_non
             ub = sum(rk[:n1]) - n1 * (n1 + 1) / 2.0
             boots.append((2.0 * ub / (n1 * n2)) - 1.0)
         boots.sort()
-        return {
+        ci_lo, ci_hi = rnum(quantile(boots, 0.025)), rnum(quantile(boots, 0.975))
+        res_mw: dict[str, Any] = {
             "status": "ok",
             "method": "Mann-Whitney U",
             "statistic_name": "U",
@@ -329,9 +343,16 @@ def two_group_compare(g1: list[float], g2: list[float], equal_var: bool, use_non
             "p_value": pv,
             "effect_name": "rank_biserial_r",
             "effect_value": rnum(rb),
-            "ci95": [rnum(quantile(boots, 0.025)), rnum(quantile(boots, 0.975))],
+            "ci95": [ci_lo, ci_hi],
             "ci_target": "rank_biserial_r_population_parameter",
         }
+        if ci_lo is not None and ci_hi is not None and abs(ci_lo) >= 0.9999 and abs(ci_hi) >= 0.9999 and ci_lo == ci_hi:
+            res_mw["ci_plausibility_flag"] = "degenerate_boundary_complete_separation_or_small_n"
+            res_mw["ci_note"] = "Bootstrap 95% CI collapsed to +/-1 due to complete rank separation or small sample size; interpret uncertainty cautiously."
+        if abs(rb) >= 0.999:
+            res_mw["manual_review_flag"] = True
+            res_mw["extremity_note"] = "Extreme rank-biserial |r|>=0.999 indicates complete separation or small n; manual review recommended."
+        return res_mw
 
     diff = m1 - m2
     if equal_var:
@@ -351,7 +372,10 @@ def two_group_compare(g1: list[float], g2: list[float], equal_var: bool, use_non
     j_corr = 1.0 - 3.0 / max(1.0, 4.0 * (n1 + n2 - 2) - 1.0)
     hedges_g = (diff / sp) * j_corr
     tc = t_crit_95(df)
-    return {
+    se_g = math.sqrt((n1 + n2) / max(1.0, float(n1 * n2)) + (hedges_g * hedges_g) / max(1.0, 2.0 * (n1 + n2 - 2)))
+    g_lo = hedges_g - tc * se_g
+    g_hi = hedges_g + tc * se_g
+    res_p: dict[str, Any] = {
         "status": "ok",
         "method": method,
         "statistic_name": "t",
@@ -360,9 +384,15 @@ def two_group_compare(g1: list[float], g2: list[float], equal_var: bool, use_non
         "p_value": pv,
         "effect_name": "hedges_g",
         "effect_value": rnum(hedges_g),
-        "ci95": [rnum(diff - tc * se), rnum(diff + tc * se)],
-        "ci_target": "mean_difference_population_parameter",
+        "ci95": [rnum(g_lo), rnum(g_hi)],
+        "ci_target": "hedges_g_standardized_effect",
+        "mean_diff": rnum(diff),
+        "mean_diff_ci95": [rnum(diff - tc * se), rnum(diff + tc * se)],
     }
+    if abs(hedges_g) >= 5.0:
+        res_p["manual_review_flag"] = True
+        res_p["extremity_note"] = "Extreme |Hedges' g|>=5.0 indicates small n or complete separation; manual review recommended."
+    return res_p
 
 
 def k_group_compare(groups: list[list[float]], equal_var: bool, use_nonparam: bool) -> dict[str, Any]:
@@ -415,7 +445,7 @@ def k_group_compare(groups: list[list[float]], equal_var: bool, use_nonparam: bo
         f_val = num / (1.0 + 2.0 * (k - 2) * lam / max(1.0, k * k - 1.0))
         df1, df2 = float(k - 1), (k * k - 1.0) / max(1e-12, 3.0 * lam)
         pv = f_sf(f_val, df1, df2)
-        method = "Welch ANOVA"
+        method = "Welch ANOVA (unequal-variance robust)"
     else:
         all_v = [x for g in valid for x in g]
         grand = sum(all_v) / n_tot
@@ -426,13 +456,16 @@ def k_group_compare(groups: list[list[float]], equal_var: bool, use_nonparam: bo
             return {"status": "not_estimable", "method": "One-way ANOVA degenerate"}
         f_val = (ssb / df1) / (ssw / df2)
         pv = f_sf(f_val, df1, df2)
-        method = "One-way ANOVA"
+        method = "One-way ANOVA (equal-variance)"
 
     all_v = [x for g in valid for x in g]
     grand = sum(all_v) / n_tot
     ssb = sum(len(g) * (mean_sd(g)[0] - grand) ** 2 for g in valid)
     ssw = sum(sum((x - mean_sd(g)[0]) ** 2 for x in g) for g in valid)
-    eta2 = ssb / max(1e-18, ssb + ssw)
+    sst = max(1e-18, ssb + ssw)
+    msw = ssw / max(1.0, n_tot - k)
+    eta2 = ssb / sst
+    omega2 = max(0.0, min(1.0, (ssb - (k - 1) * msw) / max(1e-18, sst + msw)))
     lo = max(0.0, eta2 - 1.96 * math.sqrt(max(0.0, eta2 * (1 - eta2) / max(1, n_tot - 2))))
     hi = min(1.0, eta2 + 1.96 * math.sqrt(max(0.0, eta2 * (1 - eta2) / max(1, n_tot - 2))))
     return {
@@ -444,9 +477,76 @@ def k_group_compare(groups: list[list[float]], equal_var: bool, use_nonparam: bo
         "p_value": pv,
         "effect_name": "eta_squared",
         "effect_value": rnum(eta2),
+        "omega_squared": rnum(omega2),
         "ci95": [rnum(lo), rnum(hi)],
         "ci_target": "eta_squared_variance_share",
     }
+
+
+def _pairwise_post_hoc(
+    glabels: list[str],
+    gmap: dict[str, list[float]],
+    use_nonparam: bool,
+    rng: random.Random,
+) -> list[dict[str, Any]]:
+    active = [k for k in glabels if len(gmap.get(k, [])) >= 2]
+    if len(active) < 3:
+        return []
+    pairs: list[dict[str, Any]] = []
+    raw_ps: list[float | None] = []
+    for i in range(len(active)):
+        for j in range(i + 1, len(active)):
+            a_lbl, b_lbl = active[i], active[j]
+            ga, gb = gmap[a_lbl], gmap[b_lbl]
+            res = two_group_compare(ga, gb, False, use_nonparam, rng)
+            if res.get("status") != "ok":
+                continue
+            pv = res.get("p_value")
+            raw_ps.append(pv)
+            p_item: dict[str, Any] = {
+                "contrast": f"{a_lbl} vs {b_lbl}",
+                "n_a": len(ga),
+                "n_b": len(gb),
+                "method": res.get("method"),
+                "statistic_name": res.get("statistic_name"),
+                "statistic": res.get("statistic"),
+                "df": res.get("df"),
+                "p_value": pv,
+                "p_formatted": fmt_p(pv),
+                "effect_name": res.get("effect_name"),
+                "effect_value": res.get("effect_value"),
+                "ci95": res.get("ci95"),
+            }
+            if res.get("ci_plausibility_flag"):
+                p_item["ci_plausibility_flag"] = res["ci_plausibility_flag"]
+                p_item["ci_note"] = res["ci_note"]
+            if res.get("manual_review_flag"):
+                p_item["manual_review_flag"] = True
+                p_item["extremity_note"] = res["extremity_note"]
+            if res.get("mean_diff") is not None:
+                p_item["mean_diff"] = res["mean_diff"]
+                p_item["mean_diff_ci95"] = res.get("mean_diff_ci95")
+            else:
+                ma, sa = mean_sd(ga)
+                mb, sb = mean_sd(gb)
+                na, nb = len(ga), len(gb)
+                va, vb = (sa * sa) / max(1, na), (sb * sb) / max(1, nb)
+                se_d = math.sqrt(max(1e-18, va + vb))
+                den = (va * va) / max(1, na - 1) + (vb * vb) / max(1, nb - 1)
+                df_d = ((va + vb) ** 2) / den if den > 0 else float(max(1, na + nb - 2))
+                tc_d = t_crit_95(df_d)
+                diff_ab = ma - mb
+                p_item["mean_diff"] = rnum(diff_ab)
+                p_item["mean_diff_ci95"] = [rnum(diff_ab - tc_d * se_d), rnum(diff_ab + tc_d * se_d)]
+            pairs.append(p_item)
+    if pairs:
+        h_adj, b_adj = adjust_multiplicity(raw_ps)
+        for p_rec, ph, qb in zip(pairs, h_adj, b_adj):
+            p_rec["p_holm"] = rpval(ph)
+            p_rec["q_bh"] = rpval(qb)
+            p_rec["p_holm_formatted"] = fmt_p(ph)
+            p_rec["q_bh_formatted"] = fmt_p(qb)
+    return pairs
 
 
 def correlation_pair(xs: list[float], ys: list[float], method: str = "pearson") -> dict[str, Any] | None:
@@ -711,6 +811,9 @@ def run_analysis(bundle: IngestBundle, png_path: Path, svg_path: Path, seed: int
                 continue
             svals = sorted(raw_vals)
             mu, sd = mean_sd(raw_vals)
+            se_mu = sd / math.sqrt(max(1, len(raw_vals))) if len(raw_vals) >= 2 else 0.0
+            tc_mu = t_crit_95(max(1.0, float(len(raw_vals) - 1))) if len(raw_vals) >= 2 else 0.0
+            mean_ci95 = [rnum(mu - tc_mu * se_mu), rnum(mu + tc_mu * se_mu)] if len(raw_vals) >= 2 else [None, None]
             q1, med, q3 = quantile(svals, 0.25), quantile(svals, 0.5), quantile(svals, 0.75)
             norm = check_normality(raw_vals)
             desc_entry = {
@@ -723,12 +826,13 @@ def run_analysis(bundle: IngestBundle, png_path: Path, svg_path: Path, seed: int
                 "n_true_zero": ca.n_true_zero,
                 "mean": rnum(mu),
                 "sd": rnum(sd),
+                "mean_ci95": mean_ci95,
                 "median": rnum(med),
                 "q1": rnum(q1),
                 "q3": rnum(q3),
                 "iqr": rnum(q3 - q1),
                 "normality": norm,
-                "preferred_summary": f"Mean±SD={rnum(mu,3)}±{rnum(sd,3)}" if norm.get("normal") else f"Median[IQR]={rnum(med,3)}[{rnum(q1,3)},{rnum(q3,3)}]",
+                "preferred_summary": f"Mean±SD={rnum(mu,3)}±{rnum(sd,3)} (95% CI [{mean_ci95[0]}, {mean_ci95[1]}])" if norm.get("normal") else f"Median[IQR]={rnum(med,3)}[{rnum(q1,3)},{rnum(q3,3)}]",
             }
             descriptive.append(desc_entry)
 
@@ -777,6 +881,12 @@ def run_analysis(bundle: IngestBundle, png_path: Path, svg_path: Path, seed: int
                         dedup_res = k_group_compare(dd, eq_var, use_np) if len(dd) >= 3 else None
                         noout_res = k_group_compare(oo, eq_var, use_np) if len(oo) >= 3 else None
 
+                    post_hoc: list[dict[str, Any]] = []
+                    if len(glists) >= 3 and main_res.get("status") == "ok":
+                        pv_omni = main_res.get("p_value")
+                        if pv_omni is not None and float(pv_omni) < 0.05:
+                            post_hoc = _pairwise_post_hoc(glabels, gmap, use_np, rng)
+
                     tid = f"T_{len(tests) + 1:02d}"
                     rec = {
                         "test_id": tid,
@@ -801,6 +911,16 @@ def run_analysis(bundle: IngestBundle, png_path: Path, svg_path: Path, seed: int
                             "no_outlier_p_formatted": fmt_p(noout_res.get("p_value")) if noout_res else "not_applicable",
                         },
                     }
+                    if main_res.get("omega_squared") is not None:
+                        rec["omega_squared"] = main_res.get("omega_squared")
+                    if main_res.get("ci_plausibility_flag"):
+                        rec["ci_plausibility_flag"] = main_res["ci_plausibility_flag"]
+                        rec["ci_note"] = main_res["ci_note"]
+                    if main_res.get("manual_review_flag"):
+                        rec["manual_review_flag"] = True
+                        rec["extremity_note"] = main_res["extremity_note"]
+                    if post_hoc:
+                        rec["post_hoc_pairwise"] = post_hoc
                     tests.append(rec)
                     if main_res.get("effect_name"):
                         effects.append(
@@ -814,12 +934,18 @@ def run_analysis(bundle: IngestBundle, png_path: Path, svg_path: Path, seed: int
                             }
                         )
                         ci_map[tid] = {"ci95": main_res["ci95"], "target": main_res.get("ci_target")}
+                        for ph in post_hoc:
+                            ci_map[f"{tid}:{ph['contrast']}"] = {
+                                "ci95": ph.get("ci95"),
+                                "mean_diff": ph.get("mean_diff"),
+                                "mean_diff_ci95": ph.get("mean_diff_ci95"),
+                            }
 
         # Multiplicity correction across omnibus tests
         h_adj, b_adj = adjust_multiplicity([t.get("p_value") for t in tests])
         for t, ph, qb in zip(tests, h_adj, b_adj):
-            t["p_holm"] = rnum(ph, 6)
-            t["q_bh"] = rnum(qb, 6)
+            t["p_holm"] = rpval(ph)
+            t["q_bh"] = rpval(qb)
             t["p_holm_formatted"] = fmt_p(ph)
             t["q_bh_formatted"] = fmt_p(qb)
 
@@ -841,8 +967,8 @@ def run_analysis(bundle: IngestBundle, png_path: Path, svg_path: Path, seed: int
         if corrs:
             ch, cb = adjust_multiplicity([c.get("p_value") for c in corrs])
             for c, ph, qb in zip(corrs, ch, cb):
-                c["q_bh"] = rnum(qb, 6)
-                c["p_holm"] = rnum(ph, 6)
+                c["q_bh"] = rpval(qb)
+                c["p_holm"] = rpval(ph)
 
         # OLS Regression
         y_col = str(bundle.case_spec.get("y_column") or (ncols[0] if ncols else ""))
@@ -850,17 +976,35 @@ def run_analysis(bundle: IngestBundle, png_path: Path, svg_path: Path, seed: int
         if y_col and pred_candidates:
             y_vals: list[float] = []
             x_dict: dict[str, list[float]] = {c: [] for c in pred_candidates}
-            for r in primary_df.rows:
+            y_out_set = set(primary_df.column_audits[y_col].outlier_iqr_indices) if y_col in primary_df.column_audits else set()
+            y_no: list[float] = []
+            x_no: dict[str, list[float]] = {c: [] for c in pred_candidates}
+            n_out_excl = 0
+            for ridx, r in enumerate(primary_df.rows):
                 yv = parse_float(r.get(y_col))
                 xvs = [parse_float(r.get(c)) for c in pred_candidates]
                 if yv is not None and all(v is not None for v in xvs):
                     y_vals.append(yv)
                     for c, xv in zip(pred_candidates, xvs):
                         x_dict[c].append(float(xv))
+                    if ridx in y_out_set:
+                        n_out_excl += 1
+                    else:
+                        y_no.append(yv)
+                        for c, xv in zip(pred_candidates, xvs):
+                            x_no[c].append(float(xv))
             ols = fit_ols(y_vals, x_dict)
             if ols:
                 ols["response"] = y_col
                 ols["predictors"] = pred_candidates
+                ols_no = fit_ols(y_no, x_no) if (n_out_excl > 0 and len(y_no) >= len(pred_candidates) + 3) else ols
+                if ols_no and ols.get("r2") is not None and ols_no.get("r2") is not None:
+                    ols["sensitivity_no_outlier"] = {
+                        "n_excluded": n_out_excl,
+                        "r2_full": ols["r2"],
+                        "r2_no_outlier": ols_no["r2"],
+                        "delta_r2": rnum(float(ols_no["r2"]) - float(ols["r2"])),
+                    }
                 regressions.append(ols)
 
         # Diagnostic plot for primary metric
